@@ -85,7 +85,7 @@ const fallbackModals = {};
 const serverHealthRequests = new Set();
 
 const commandState = { items: [], index: 0 };
-const browseState = { databaseId: "", table: "", offset: 0, limit: 100 };
+const browseState = { databaseId: "", table: "", offset: 0, limit: 100, primaryKey: [], rows: [] };
 
 /* -------------------------------------------------------------------------
    Environment helpers
@@ -1898,19 +1898,52 @@ async function loadBrowserRows() {
     const qs = new URLSearchParams({ table: browseState.table, offset: String(browseState.offset), limit: String(browseState.limit) });
     const data = await api(`/api/v1/databases/${encodeURIComponent(db.id)}/browse/rows?${qs}`);
     const columns = data.columns || [];
-    document.getElementById("browseTableHead").innerHTML = columns.length ? `<tr>${columns.map((column) => `<th>${escapeHtml(column)}</th>`).join("")}</tr>` : "<tr><th>Data</th></tr>";
+    browseState.primaryKey = data.primary_key || [];
+    browseState.rows = data.rows || [];
+    const isAdmin = currentRole === "admin";
+    document.getElementById("browseTableHead").innerHTML = columns.length ? `<tr>${columns.map((column) => `<th>${escapeHtml(column)}</th>`).join("")}${isAdmin ? "<th>Actions</th>" : ""}</tr>` : "<tr><th>Data</th></tr>";
     const rows = data.rows || [];
-    document.getElementById("browseTableBody").innerHTML = rows.length ? rows.map((row) => `<tr>${columns.map((column) => {
+    document.getElementById("browseTableBody").innerHTML = rows.length ? rows.map((row, rowIndex) => `<tr data-browse-row="${rowIndex}">${columns.map((column) => {
       const value = row[column];
       const display = value == null ? "NULL" : typeof value === "object" ? JSON.stringify(value) : String(value);
-      return `<td title="${escapeHtml(display)}">${escapeHtml(display)}</td>`;
-    }).join("")}</tr>`).join("") : `<tr><td colspan="${Math.max(columns.length, 1)}" class="table-empty">No rows on this page.</td></tr>`;
+      const editable = isAdmin && browseState.primaryKey.length > 0 && !browseState.primaryKey.includes(column);
+      return `<td title="${escapeHtml(display)}">${editable ? `<input class="form-control browse-cell-edit" data-column="${escapeHtml(column)}" value="${escapeHtml(display === "NULL" && value == null ? "" : display)}" aria-label="${escapeHtml(column)}" />` : escapeHtml(display)}</td>`;
+    }).join("")}${isAdmin ? `<td><button class="btn btn-primary-gradient btn-sm" data-action="browse-save-row" data-index="${rowIndex}" type="button" ${browseState.primaryKey.length ? "" : "disabled title=\"Table has no primary key\""}>Save</button></td>` : ""}</tr>`).join("") : `<tr><td colspan="${Math.max(columns.length + (isAdmin ? 1 : 0), 1)}" class="table-empty">No rows on this page.</td></tr>`;
     const page = Math.floor(browseState.offset / browseState.limit) + 1;
     document.getElementById("browsePageLabel").textContent = `Page ${page} · ${rows.length} rows`;
     document.getElementById("browsePrev").disabled = browseState.offset === 0;
     document.getElementById("browseNext").disabled = !data.has_more;
-    status.textContent = `Read-only view · ${db.name} · ${browseState.table}`;
+    status.textContent = `${isAdmin ? (browseState.primaryKey.length ? "Edit fields and save" : "Read-only: table has no primary key") : "Read-only view"} · ${db.name} · ${browseState.table}`;
   } catch (err) { status.textContent = err.message; renderBrowseMessage(err.message); }
+}
+
+async function saveBrowserRow(button) {
+  const dbId = document.getElementById("browseDatabaseSelect")?.value;
+  const db = state.databases.find((item) => item.id === dbId);
+  const tr = button.closest("tr");
+  const original = browseState.rows?.[Number(button.dataset.index)];
+  if (!db || !original || !browseState.primaryKey.length) return;
+  const key = Object.fromEntries(browseState.primaryKey.map((column) => [column, original[column]]));
+  const changes = {};
+  tr.querySelectorAll(".browse-cell-edit").forEach((input) => {
+    const column = input.dataset.column;
+    const prior = original[column];
+    let value = input.value;
+    if (value.trim().toUpperCase() === "NULL" || (value === "" && prior == null)) value = null;
+    else if (typeof prior === "number" && value.trim() !== "" && Number.isFinite(Number(value))) value = Number(value);
+    else if (typeof prior === "boolean") value = value.toLowerCase() === "true";
+    else if (typeof prior === "object" && prior !== null) { try { value = JSON.parse(value); } catch (_) { /* preserve as text */ } }
+    if (JSON.stringify(value) !== JSON.stringify(prior)) changes[column] = value;
+  });
+  if (!Object.keys(changes).length) { showToast("No changes to save.", "warning"); return; }
+  setBusy(button, true);
+  try {
+    await api(`/api/v1/databases/${encodeURIComponent(db.id)}/browse/rows`, { method: "PATCH", body: JSON.stringify({ table: browseState.table, key, changes }) });
+    showToast("Row updated.", "success");
+    logActivity("database", "Edited database row", browseState.table, db.id);
+    await loadBrowserRows();
+  } catch (err) { showToast(`Could not update row: ${err.message}`, "error"); }
+  finally { setBusy(button, false); }
 }
 
 function signalDatabaseRegistryChange() {
@@ -4180,6 +4213,7 @@ function handleAction(action, el) {
     case "browse-load": browseState.offset = 0; loadBrowserRows(); break;
     case "browse-prev": browseState.offset = Math.max(0, browseState.offset - browseState.limit); loadBrowserRows(); break;
     case "browse-next": browseState.offset += browseState.limit; loadBrowserRows(); break;
+    case "browse-save-row": saveBrowserRow(el); break;
     case "close-dialog": closeDialog(el.dataset.dialog); break;
     case "submit-add-db": submitRegisterDb(); break;
     case "test-connection": testAddDbConnection(); break;

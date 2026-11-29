@@ -19,6 +19,12 @@ class DatabaseNameUpdate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
 
 
+class DatabaseRowUpdate(BaseModel):
+    table: str = Field(..., min_length=1, max_length=512)
+    key: dict = Field(..., min_length=1)
+    changes: dict = Field(..., min_length=1)
+
+
 @router.get("/{db_id}/browse/tables")
 async def browse_database_tables(db_id: str, user=Depends(current_user)):
     """List table/collection names using read-only access to a registered target."""
@@ -51,6 +57,22 @@ async def browse_database_rows(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"Could not read database rows: {exc}")
+
+
+@router.patch("/{db_id}/browse/rows")
+async def update_database_row(db_id: str, payload: DatabaseRowUpdate, user=Depends(current_user)):
+    """Update selected non-key fields on one identified row. Administrators only."""
+    await require_admin(user)
+    try:
+        return await database_browser.update_row(db_id, payload.table, payload.key, payload.changes)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except NotImplementedError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"Could not update database row: {exc}")
 
 
 @router.get("", response_model=DatabaseListResponse, dependencies=[Depends(verify_api_key)])
