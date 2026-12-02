@@ -1958,6 +1958,18 @@ function openAddDbDialog() {
   clearFieldError("newDbUrl");
   hideInlineStatus();
   openDialog("addDbDialog");
+  const serverSelect = document.getElementById("newDbServer");
+  if (serverSelect) {
+    serverSelect.innerHTML = '<option value="">Direct connection from control plane</option>';
+    api("/api/v1/servers").then((data) => {
+      (data.servers || []).forEach((server) => {
+        const option = document.createElement("option");
+        option.value = server.id;
+        option.textContent = `${server.name} (${maskedSshAddress(server)})`;
+        serverSelect.appendChild(option);
+      });
+    }).catch(() => {});
+  }
   const name = document.getElementById("newDbName");
   if (name) setTimeout(() => name.focus(), 60);
 }
@@ -1966,6 +1978,7 @@ async function testAddDbConnection() {
   clearFieldError("newDbUrl");
   const url = document.getElementById("newDbUrl").value.trim();
   const engine = document.getElementById("newDbEngine").value;
+  const serverId = document.getElementById("newDbServer")?.value || "";
   if (!url) { showFieldError("newDbUrl", "Enter a connection URL to test."); return; }
   if (!/^[a-z0-9+.-]+:\/\//i.test(url)) { showFieldError("newDbUrl", "URL must include a scheme, e.g. postgresql://"); return; }
 
@@ -1973,7 +1986,7 @@ async function testAddDbConnection() {
   try {
     const data = await api("/api/v1/databases/test", {
       method: "POST",
-      body: JSON.stringify({ engine, connection_url: url }),
+      body: JSON.stringify({ engine, connection_url: url, ...(serverId ? { server_id: serverId, access_scope: "local" } : {}) }),
     });
     if (data.connected) {
       showInlineStatus(`Connected — ${data.latency_ms} ms${data.version ? ` · ${data.version}` : ""}`, "ok");
@@ -1993,6 +2006,7 @@ async function submitRegisterDb() {
   const name = document.getElementById("newDbName").value.trim();
   const url = document.getElementById("newDbUrl").value.trim();
   const engine = document.getElementById("newDbEngine").value;
+  const serverId = document.getElementById("newDbServer")?.value || "";
 
   let valid = true;
   if (!name) { showFieldError("newDbName", "Please enter a label."); valid = false; }
@@ -2015,7 +2029,7 @@ async function submitRegisterDb() {
   try {
     const data = await api("/api/v1/databases", {
       method: "POST",
-      body: JSON.stringify({ name, engine, connection_url: url, verify_connectivity: true }),
+      body: JSON.stringify({ name, engine, connection_url: url, verify_connectivity: true, ...(serverId ? { server_id: serverId, access_scope: "local" } : {}) }),
     });
     const offline = (data.status || "online") !== "online";
     showToast(

@@ -100,7 +100,9 @@ async def register_database(payload: DatabaseRegistrationRequest):
             name=payload.name,
             engine=payload.engine,
             connection_url=payload.connection_url,
-            verify=payload.verify_connectivity
+            verify=payload.verify_connectivity,
+            server_id=payload.server_id,
+            access_scope=payload.access_scope,
         )
         return instance
     except ValueError as e:
@@ -117,6 +119,13 @@ async def test_database_connection(payload: DatabaseTestRequest):
     Perform a short, read-only connectivity test against an arbitrary database URL
     without registering it. Used by the UI "Test Connection" button.
     """
+    if payload.access_scope == "local" and payload.server_id:
+        from app.services.ssh_db_tunnel import database_url_through_ssh
+        try:
+            async with database_url_through_ssh({"connection_url": payload.connection_url, "server_id": payload.server_id, "access_scope": "local"}) as url:
+                return await database_registry.verify_connection(payload.engine, url)
+        except Exception as exc:
+            return {"connected": False, "latency_ms": None, "version": None, "error": str(exc)}
     return await database_registry.verify_connection(payload.engine, payload.connection_url)
 
 

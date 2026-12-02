@@ -23,11 +23,15 @@ class DatabaseRegistrationRequest(BaseModel):
     engine: str = Field(..., description="Engine type: 'postgres', 'mongodb', 'mysql', 'redis'")
     connection_url: str = Field(..., description="Connection string")
     verify_connectivity: bool = Field(default=True, description="Test connection immediately")
+    server_id: Optional[str] = Field(default=None, description="Registered SSH server hosting a loopback database")
+    access_scope: Optional[str] = Field(default=None, description="Use SSH tunneling for a database bound to server loopback")
 
 
 class DatabaseTestRequest(BaseModel):
     engine: str = Field(..., description="Engine type: 'postgres', 'mongodb', 'mysql', 'redis'")
     connection_url: str = Field(..., description="Connection string to test")
+    server_id: Optional[str] = None
+    access_scope: Optional[str] = None
 
 
 class DatabaseTestResponse(BaseModel):
