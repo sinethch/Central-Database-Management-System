@@ -1,10 +1,37 @@
 """Short-lived SSH tunnels for databases reachable from a registered host."""
 
 import asyncio
+import ipaddress
+import json
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit, urlunsplit
 
 from app.services.server_service import server_service
+
+
+def _container_ip(client, hostname: str) -> str | None:
+    """Resolve a Docker container name/network alias using read-only Docker inspect."""
+    try:
+        names = server_service._exec(client, ["docker", "ps", "--format", "{{.Names}}"], timeout=10).splitlines()
+    except Exception:
+        return None
+    for name in names:
+        try:
+            networks_json = server_service._exec(
+                client,
+                ["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", name],
+                timeout=10,
+            )
+            networks = json.loads(networks_json or "{}")
+        except Exception:
+            continue
+        for network in networks.values():
+            aliases = network.get("Aliases") or []
+            if name == hostname or name.lstrip("/") == hostname or hostname in aliases:
+                address = network.get("IPAddress")
+                if address:
+                    return address
+    return None
 
 
 def _is_local_target(target: dict) -> bool:
@@ -46,16 +73,23 @@ async def database_url_through_ssh(target: dict):
     remote_port = parsed.port
     if not parsed.hostname or not remote_port:
         raise RuntimeError("The database connection URL has no valid host and port for SSH tunneling.")
-    # Forward to the hostname from the URL when it is a Docker service name or
-    # another host reachable from the SSH server. Loopback URLs keep their
-    # existing behavior for provisioned local databases.
     remote_host = parsed.hostname or "127.0.0.1"
 
     client = await asyncio.to_thread(server_service.connect, server_row)
     local_server = None
+    forward_failures: list[str] = []
+    try:
+        ipaddress.ip_address(remote_host)
+    except ValueError:
+        # Docker service names usually resolve only inside Docker networks, not
+        # in the SSH host's resolver. Resolve a container name or network alias
+        # to its current bridge IP using read-only Docker commands on that host.
+        remote_host = await asyncio.to_thread(_container_ip, client, remote_host) or remote_host
 
     async def forward(local_reader: asyncio.StreamReader, local_writer: asyncio.StreamWriter):
         channel = None
+        sent_to_remote = False
+        received_from_remote = False
         try:
             transport = client.get_transport()
             if not transport or not transport.is_active():
@@ -72,15 +106,19 @@ async def database_url_through_ssh(target: dict):
                 raise RuntimeError("The SSH server refused the database tunnel.")
 
             async def send_to_remote():
+                nonlocal sent_to_remote
                 while data := await local_reader.read(65536):
                     await asyncio.to_thread(channel.sendall, data)
+                    sent_to_remote = True
                 try:
                     channel.shutdown_write()
                 except Exception:
                     pass
 
             async def send_to_local():
+                nonlocal received_from_remote
                 while data := await asyncio.to_thread(channel.recv, 65536):
+                    received_from_remote = True
                     local_writer.write(data)
                     await local_writer.drain()
 
@@ -88,6 +126,11 @@ async def database_url_through_ssh(target: dict):
             to_local = asyncio.create_task(send_to_local())
             done, pending = await asyncio.wait((to_remote, to_local), return_when=asyncio.FIRST_COMPLETED)
             failed = any(task.cancelled() or task.exception() for task in done)
+            if to_local in done and not received_from_remote and sent_to_remote:
+                forward_failures.append(
+                    f"SSH tunnel to {remote_host}:{remote_port} closed without a database response. "
+                    "Check that the selected SSH server can reach the database container and port."
+                )
             if to_local in done or failed:
                 for task in pending:
                     task.cancel()
@@ -96,10 +139,10 @@ async def database_url_through_ssh(target: dict):
             for task in done:
                 if not task.cancelled():
                     task.exception()  # Retrieve any forwarding exception.
-        except Exception:
-            # A client disconnect or a remote database restart should only end
-            # this forwarded connection, not the API request handler.
-            pass
+        except Exception as exc:
+            # Keep client disconnects isolated, but report tunnel setup/forward
+            # failures after the database client has had a chance to finish.
+            forward_failures.append(f"SSH database tunnel failed: {exc}")
         finally:
             if channel:
                 channel.close()
@@ -121,3 +164,5 @@ async def database_url_through_ssh(target: dict):
             local_server.close()
             await local_server.wait_closed()
         await asyncio.to_thread(client.close)
+    if forward_failures:
+        raise RuntimeError(forward_failures[0])

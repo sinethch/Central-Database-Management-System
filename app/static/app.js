@@ -1991,7 +1991,10 @@ async function testAddDbConnection() {
     if (data.connected) {
       showInlineStatus(`Connected — ${data.latency_ms} ms${data.version ? ` · ${data.version}` : ""}`, "ok");
     } else {
-      showInlineStatus(`${data.error || "Connection failed."} You can still add this target; it will be marked offline until reachable from the control plane.`, "err");
+      const routeHint = !serverId && /name resolution|resolve|nodename/i.test(data.error || "")
+        ? "Select the registered SSH server that can reach this Docker hostname and test again."
+        : "Check that the selected SSH server can reach the database host and port.";
+      showInlineStatus(`${data.error || "Connection failed."} ${routeHint} You can still add this target; it will be marked offline until reachable.`, "err");
     }
   } catch (err) {
     showInlineStatus(err.message, "err");
