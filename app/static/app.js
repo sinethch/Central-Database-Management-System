@@ -1986,7 +1986,7 @@ async function testAddDbConnection() {
   try {
     const data = await api("/api/v1/databases/test", {
       method: "POST",
-      body: JSON.stringify({ engine, connection_url: url, ...(serverId ? { server_id: serverId, access_scope: "local" } : {}) }),
+      body: JSON.stringify({ engine, connection_url: url, ...(serverId ? { server_id: serverId, access_scope: "tunnel" } : {}) }),
     });
     if (data.connected) {
       showInlineStatus(`Connected — ${data.latency_ms} ms${data.version ? ` · ${data.version}` : ""}`, "ok");
@@ -2029,7 +2029,7 @@ async function submitRegisterDb() {
   try {
     const data = await api("/api/v1/databases", {
       method: "POST",
-      body: JSON.stringify({ name, engine, connection_url: url, verify_connectivity: true, ...(serverId ? { server_id: serverId, access_scope: "local" } : {}) }),
+      body: JSON.stringify({ name, engine, connection_url: url, verify_connectivity: true, ...(serverId ? { server_id: serverId, access_scope: "tunnel" } : {}) }),
     });
     const offline = (data.status || "online") !== "online";
     showToast(

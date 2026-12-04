@@ -1,4 +1,4 @@
-"""Short-lived, loopback-only SSH tunnels for local-only registered databases."""
+"""Short-lived SSH tunnels for databases reachable from a registered host."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -19,29 +19,37 @@ def _is_local_target(target: dict) -> bool:
     )
 
 
+def _uses_ssh_tunnel(target: dict) -> bool:
+    return target.get("access_scope") == "tunnel" or _is_local_target(target)
+
+
 def is_local_database_target(target: dict) -> bool:
     return _is_local_target(target)
 
 
 @asynccontextmanager
 async def database_url_through_ssh(target: dict):
-    """Yield the original URL, or a temporary localhost-forwarded URL for local targets."""
+    """Yield the URL, or forward its database port through the registered SSH host."""
     original_url = target.get("connection_url", "")
-    if not _is_local_target(target):
+    if not _uses_ssh_tunnel(target):
         yield original_url
         return
 
     server_id = target.get("server_id")
     if not server_id:
-        raise RuntimeError("The local database has no registered SSH server for tunneling.")
+        raise RuntimeError("This database has no registered SSH server for tunneling.")
     server_row = server_service.get(server_id)
     if not server_row:
-        raise RuntimeError("The SSH server for this local database is no longer registered.")
+        raise RuntimeError("The SSH server for this database is no longer registered.")
 
     parsed = urlsplit(original_url)
     remote_port = parsed.port
     if not parsed.hostname or not remote_port:
-        raise RuntimeError("The local database connection URL has no valid host and port.")
+        raise RuntimeError("The database connection URL has no valid host and port for SSH tunneling.")
+    # A Docker service name (for example, postgres-db) is resolved on the SSH
+    # host, which can reach containers on its Docker network. Legacy local
+    # targets keep forwarding to loopback as before.
+    remote_host = parsed.hostname if target.get("access_scope") == "tunnel" else "127.0.0.1"
 
     client = await asyncio.to_thread(server_service.connect, server_row)
     local_server = None
@@ -56,7 +64,7 @@ async def database_url_through_ssh(target: dict):
             channel = await asyncio.to_thread(
                 transport.open_channel,
                 "direct-tcpip",
-                ("127.0.0.1", remote_port),
+                (remote_host, remote_port),
                 (peer[0], peer[1]),
                 timeout=10,
             )

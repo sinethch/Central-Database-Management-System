@@ -131,6 +131,8 @@ class DatabaseRegistryService:
                 raise ValueError("Choose the registered server that hosts this local database.")
             if urlparse(connection_url).hostname not in {"localhost", "127.0.0.1", "::1"}:
                 raise ValueError("For a local server database, use a loopback host such as 127.0.0.1 in the connection URL.")
+        elif access_scope == "tunnel" and not server_id:
+            raise ValueError("Choose the registered SSH server that can reach this database host.")
 
         requested_identity = _connection_identity(connection_url)
         for existing in self._load():
@@ -147,7 +149,7 @@ class DatabaseRegistryService:
         version = f"{engine.title()} Server"
         last_error: Optional[str] = None
         if verify:
-            if access_scope == "local" and server_id:
+            if access_scope in {"local", "tunnel"} and server_id:
                 from app.services.ssh_db_tunnel import database_url_through_ssh
                 try:
                     async with database_url_through_ssh({

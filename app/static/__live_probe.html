@@ -657,6 +657,12 @@ document.documentElement.dataset.auth = "in";
         </select>
       </div>
 
+      <div class="form-group">
+        <label for="newDbServer">Server hosting or reaching this database (optional)</label>
+        <select id="newDbServer" class="form-control"><option value="">Direct connection from control plane</option></select>
+        <small class="field-hint">Choose a registered SSH server to tunnel through it. The database host in the URL must be reachable from that server, including Docker service names on a network it can access.</small>
+      </div>
+
       <div id="addDbStatus" class="inline-status" hidden></div>
 
       <div class="dialog-actions">
