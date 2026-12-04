@@ -1632,7 +1632,13 @@ function initTargetCarousel() {
 async function refreshDatabaseReachability() {
   if (state.reachabilityRefreshing || !state.databases.length) return;
   state.reachabilityRefreshing = true;
-  const targets = state.databases.map(({ id }) => id);
+  // The active target is checked by the dashboard health request, including
+  // immediately after selection. Avoid opening a second SSH tunnel for it.
+  const targets = state.databases.map(({ id }) => id).filter((id) => id !== state.activeDatabaseId);
+  if (!targets.length) {
+    state.reachabilityRefreshing = false;
+    return;
+  }
   targets.forEach((id) => {
     if (!state.databaseReachability[id]) state.databaseReachability[id] = { status: "checking" };
   });
@@ -2250,14 +2256,23 @@ async function refreshHeroNotify() {
    Health & metrics
    ------------------------------------------------------------------------- */
 async function fetchHealth() {
+  const dbId = state.activeDatabaseId;
+  if (!dbId) return;
   try {
-    const data = await api(`/api/v1/health?db_id=${encodeURIComponent(state.activeDatabaseId)}`);
+    const data = await api(`/api/v1/health?db_id=${encodeURIComponent(dbId)}`);
+    if (dbId !== state.activeDatabaseId) return;
     const dot = document.getElementById("statusDot");
     const text = document.getElementById("statusText");
     const lat = document.getElementById("latencyVal");
     const ver = document.getElementById("versionVal");
     const up = document.getElementById("uptimeVal");
-    const target = state.databases.find((d) => d.id === state.activeDatabaseId);
+    const target = state.databases.find((d) => d.id === dbId);
+    state.databaseReachability[dbId] = {
+      status: data.connected ? "reachable" : "unreachable",
+      latency_ms: data.latency_ms,
+      error: data.connected ? null : (data.error || "Connection failed"),
+    };
+    renderDatabasePills();
 
     if (data.connected) {
       state.lastHealthConnected = true;
@@ -2278,11 +2293,14 @@ async function fetchHealth() {
     }
   } catch (err) {
     console.error("[DBOps] Health check failed:", err);
+    if (dbId !== state.activeDatabaseId) return;
+    state.databaseReachability[dbId] = { status: "unknown", error: err.message || "Health check failed" };
+    renderDatabasePills();
     state.lastHealthConnected = false;
     const dot = document.getElementById("statusDot");
     if (dot) dot.className = "status-dot unhealthy";
     const text = document.getElementById("statusText");
-    const target = state.databases.find((d) => d.id === state.activeDatabaseId);
+    const target = state.databases.find((d) => d.id === dbId);
     if (text) {
       setValue(text, err.status === 0 ? "Control plane offline" : target ? `${target.name} (Health unavailable)` : "No monitoring target");
       text.style.color = "var(--bad)";

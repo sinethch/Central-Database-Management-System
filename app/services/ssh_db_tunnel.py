@@ -12,22 +12,43 @@ from app.services.server_service import server_service
 def _container_ip(client, hostname: str) -> str | None:
     """Resolve a Docker container name/network alias using read-only Docker inspect."""
     try:
+        networks_json = server_service._exec(
+            client,
+            ["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", hostname],
+            timeout=10,
+        )
+        networks = json.loads(networks_json or "{}")
+        for network in networks.values():
+            if network.get("IPAddress"):
+                return network["IPAddress"]
+    except Exception:
+        pass
+
+    # The URL host can be a Compose network alias rather than the actual
+    # container name. Inspect all running containers in one remote command so
+    # health checks do not wait once per container.
+    try:
         names = server_service._exec(client, ["docker", "ps", "--format", "{{.Names}}"], timeout=10).splitlines()
+        if not names:
+            return None
+        output = server_service._exec(
+            client,
+            ["docker", "inspect", "--format", "{{.Name}}|{{json .NetworkSettings.Networks}}", *names],
+            timeout=10,
+        )
     except Exception:
         return None
-    for name in names:
+    for line in output.splitlines():
+        name, separator, networks_json = line.partition("|")
+        if not separator:
+            continue
         try:
-            networks_json = server_service._exec(
-                client,
-                ["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", name],
-                timeout=10,
-            )
             networks = json.loads(networks_json or "{}")
-        except Exception:
+        except (TypeError, ValueError):
             continue
         for network in networks.values():
             aliases = network.get("Aliases") or []
-            if name == hostname or name.lstrip("/") == hostname or hostname in aliases:
+            if name.lstrip("/") == hostname or hostname in aliases:
                 address = network.get("IPAddress")
                 if address:
                     return address
@@ -80,7 +101,10 @@ async def database_url_through_ssh(target: dict):
     forward_failures: list[str] = []
     try:
         ipaddress.ip_address(remote_host)
+        is_ip = True
     except ValueError:
+        is_ip = False
+    if not is_ip and "." not in remote_host:
         # Docker service names usually resolve only inside Docker networks, not
         # in the SSH host's resolver. Resolve a container name or network alias
         # to its current bridge IP using read-only Docker commands on that host.
