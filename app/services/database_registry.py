@@ -129,8 +129,6 @@ class DatabaseRegistryService:
         if access_scope == "local":
             if not server_id:
                 raise ValueError("Choose the registered server that hosts this local database.")
-            if urlparse(connection_url).hostname not in {"localhost", "127.0.0.1", "::1"}:
-                raise ValueError("For a local server database, use a loopback host such as 127.0.0.1 in the connection URL.")
         elif access_scope == "tunnel" and not server_id:
             raise ValueError("Choose the registered SSH server that can reach this database host.")
 

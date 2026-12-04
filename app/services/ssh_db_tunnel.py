@@ -46,10 +46,10 @@ async def database_url_through_ssh(target: dict):
     remote_port = parsed.port
     if not parsed.hostname or not remote_port:
         raise RuntimeError("The database connection URL has no valid host and port for SSH tunneling.")
-    # A Docker service name (for example, postgres-db) is resolved on the SSH
-    # host, which can reach containers on its Docker network. Legacy local
-    # targets keep forwarding to loopback as before.
-    remote_host = parsed.hostname if target.get("access_scope") == "tunnel" else "127.0.0.1"
+    # Forward to the hostname from the URL when it is a Docker service name or
+    # another host reachable from the SSH server. Loopback URLs keep their
+    # existing behavior for provisioned local databases.
+    remote_host = parsed.hostname or "127.0.0.1"
 
     client = await asyncio.to_thread(server_service.connect, server_row)
     local_server = None
